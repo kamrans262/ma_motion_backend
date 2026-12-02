@@ -14,6 +14,7 @@ use Illuminate\Support\Facades\Storage;
     'path',
     'mime_type',
     'size_bytes',
+    'content_sha256',
     'width',
     'height',
     'alt_text',

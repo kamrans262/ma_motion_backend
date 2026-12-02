@@ -10,6 +10,7 @@ use App\Features\Discovery\Data\LocationMatch;
 use App\Models\User;
 use Illuminate\Contracts\Pagination\LengthAwarePaginator;
 use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Database\Query\JoinClause;
 
 final class ArtworkDiscoveryService
 {
@@ -52,6 +53,7 @@ final class ArtworkDiscoveryService
         }
 
         $this->applyLocationMatch($query, $locationMatch);
+        $this->collapseIdenticalPrimaryMedia($query);
 
         $perPage = min(max((int) ($filters['per_page'] ?? 24), 1), 50);
         $paginator = $query
@@ -64,6 +66,28 @@ final class ArtworkDiscoveryService
         $this->attachDistances($paginator->getCollection(), $locationMatch);
 
         return $paginator;
+    }
+
+    /**
+     * Keep one tile per Maker and identical primary file. Build the groups from
+     * eligible, filtered artwork only, so a private or nonmatching duplicate
+     * cannot hide an otherwise visible tile. Unfingerprinted artwork stays unique.
+     *
+     * @param  Builder<Artwork>  $query
+     */
+    private function collapseIdenticalPrimaryMedia(Builder $query): void
+    {
+        $representatives = (clone $query)->toBase()
+            ->leftJoin('artwork_media as discovery_primary_media', static function (JoinClause $join): void {
+                $join->on('discovery_primary_media.artwork_id', '=', 'artworks.id')
+                    ->where('discovery_primary_media.is_primary', true);
+            })
+            ->select([])
+            ->selectRaw('MAX(artworks.id)')
+            ->groupBy('artworks.maker_id', 'discovery_primary_media.content_sha256')
+            ->groupByRaw('CASE WHEN discovery_primary_media.content_sha256 IS NULL THEN artworks.id ELSE NULL END');
+
+        $query->whereIn('artworks.id', $representatives);
     }
 
     /** @return Builder<Artwork> */

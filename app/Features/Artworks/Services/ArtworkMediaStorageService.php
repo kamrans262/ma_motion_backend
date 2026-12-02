@@ -64,6 +64,11 @@ final class ArtworkMediaStorageService
                         }
                     }
 
+                    $fingerprint = hash_file('sha256', $file->getRealPath());
+                    if ($fingerprint === false) {
+                        throw new RuntimeException('The artwork media could not be fingerprinted.');
+                    }
+
                     $directory = 'artworks/'.$artwork->maker_id.'/'.$artwork->id;
                     $filename = (string) Str::uuid().'.'.$extension;
                     $path = $file->storeAs($directory, $filename, 'public');
@@ -81,6 +86,7 @@ final class ArtworkMediaStorageService
                         'path' => $path,
                         'mime_type' => $mime,
                         'size_bytes' => (int) $file->getSize(),
+                        'content_sha256' => $fingerprint,
                         'width' => $dimensions === null ? null : (int) $dimensions[0],
                         'height' => $dimensions === null ? null : (int) $dimensions[1],
                         'alt_text' => null,
