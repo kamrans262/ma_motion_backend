@@ -11,6 +11,7 @@ use App\Models\User;
 use Illuminate\Contracts\Pagination\LengthAwarePaginator;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Query\JoinClause;
+use Illuminate\Support\Facades\DB;
 
 final class ArtworkDiscoveryService
 {
@@ -53,6 +54,7 @@ final class ArtworkDiscoveryService
         }
 
         $this->applyLocationMatch($query, $locationMatch);
+        $this->collapseConfiguredGalleries($query);
         $this->collapseIdenticalPrimaryMedia($query);
 
         $perPage = min(max((int) ($filters['per_page'] ?? 24), 1), 50);
@@ -69,6 +71,45 @@ final class ArtworkDiscoveryService
     }
 
     /**
+     * Content 2–4 belong to one Maker Info gallery, not three independent tiles.
+     * Pick the lowest eligible slot after visibility and search filters, before
+     * pagination. Keep artwork that is not assigned to a gallery independent.
+     *
+     * @param  Builder<Artwork>  $query
+     */
+    private function collapseConfiguredGalleries(Builder $query): void
+    {
+        $eligibleArtworks = (clone $query)->toBase()
+            ->select('artworks.id', 'artworks.maker_id');
+
+        $covers = DB::table('maker_profile_artwork_slots as slots')
+            ->join('maker_profiles as profiles', 'profiles.id', '=', 'slots.maker_profile_id')
+            ->joinSub($eligibleArtworks, 'eligible', static function (JoinClause $join): void {
+                $join->on('eligible.id', '=', 'slots.artwork_id')
+                    ->on('eligible.maker_id', '=', 'profiles.user_id');
+            })
+            ->whereBetween('slots.slot', [2, 4])
+            ->select('slots.maker_profile_id')
+            ->selectRaw('MIN(slots.slot) as cover_slot')
+            ->groupBy('slots.maker_profile_id');
+
+        $otherSlots = DB::table('maker_profile_artwork_slots as slots')
+            ->joinSub($covers, 'covers', static function (JoinClause $join): void {
+                $join->on('covers.maker_profile_id', '=', 'slots.maker_profile_id')
+                    ->on('slots.slot', '>', 'covers.cover_slot');
+            })
+            ->join('maker_profiles as profiles', 'profiles.id', '=', 'slots.maker_profile_id')
+            ->join('artworks as slot_artwork', static function (JoinClause $join): void {
+                $join->on('slot_artwork.id', '=', 'slots.artwork_id')
+                    ->on('slot_artwork.maker_id', '=', 'profiles.user_id');
+            })
+            ->whereBetween('slots.slot', [2, 4])
+            ->select('slots.artwork_id');
+
+        $query->whereNotIn('artworks.id', $otherSlots);
+    }
+
+    /**
      * Keep one tile per Maker and identical primary file. Build the groups from
      * eligible, filtered artwork only, so a private or nonmatching duplicate
      * cannot hide an otherwise visible tile. Unfingerprinted artwork stays unique.
@@ -77,13 +118,22 @@ final class ArtworkDiscoveryService
      */
     private function collapseIdenticalPrimaryMedia(Builder $query): void
     {
+        $gallerySlots = DB::table('maker_profile_artwork_slots as slots')
+            ->join('maker_profiles as profiles', 'profiles.id', '=', 'slots.maker_profile_id')
+            ->whereBetween('slots.slot', [2, 4])
+            ->select('slots.artwork_id', 'profiles.user_id as owner_id');
+
         $representatives = (clone $query)->toBase()
+            ->leftJoinSub($gallerySlots, 'discovery_gallery_slots', static function (JoinClause $join): void {
+                $join->on('discovery_gallery_slots.artwork_id', '=', 'artworks.id')
+                    ->on('discovery_gallery_slots.owner_id', '=', 'artworks.maker_id');
+            })
             ->leftJoin('artwork_media as discovery_primary_media', static function (JoinClause $join): void {
                 $join->on('discovery_primary_media.artwork_id', '=', 'artworks.id')
                     ->where('discovery_primary_media.is_primary', true);
             })
             ->select([])
-            ->selectRaw('MAX(artworks.id)')
+            ->selectRaw('COALESCE(MAX(CASE WHEN discovery_gallery_slots.artwork_id IS NOT NULL THEN artworks.id END), MAX(artworks.id))')
             ->groupBy('artworks.maker_id', 'discovery_primary_media.content_sha256')
             ->groupByRaw('CASE WHEN discovery_primary_media.content_sha256 IS NULL THEN artworks.id ELSE NULL END');
 

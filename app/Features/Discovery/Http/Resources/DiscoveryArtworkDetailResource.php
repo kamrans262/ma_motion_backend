@@ -4,6 +4,7 @@ namespace App\Features\Discovery\Http\Resources;
 
 use App\Features\Artworks\Enums\ArtworkModerationStatus;
 use App\Features\Artworks\Http\Resources\ArtworkMediaResource;
+use App\Features\Auth\Enums\UserRole;
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\JsonResource;
 use Illuminate\Support\Facades\Storage;
@@ -16,16 +17,21 @@ final class DiscoveryArtworkDetailResource extends JsonResource
         $makerProfile = $this->maker?->makerProfile;
         $effectiveLocation = $this->location ?: $makerProfile?->location;
         $primaryMedia = $this->primaryMedia;
+        $viewer = $request->user('sanctum');
+        $isOwner = $viewer?->hasRole(UserRole::Maker)
+            && $viewer->isActive()
+            && (int) $viewer->id === (int) $this->maker_id;
+
         $artDisplayArtworks = collect($makerProfile?->artworkSlots ?? [])
-            ->filter(function ($placement): bool {
+            ->filter(function ($placement) use ($isOwner): bool {
                 $artwork = $placement->artwork;
 
                 return $placement->slot >= 2
                     && $placement->slot <= 4
                     && $artwork !== null
                     && (int) $artwork->maker_id === (int) $this->maker_id
-                    && $artwork->moderation_status === ArtworkModerationStatus::Approved
-                    && $artwork->is_visible;
+                    && ($isOwner || ($artwork->moderation_status === ArtworkModerationStatus::Approved
+                        && $artwork->is_visible));
             })
             ->map(function ($placement) use ($request): array {
                 $artwork = $placement->artwork;
