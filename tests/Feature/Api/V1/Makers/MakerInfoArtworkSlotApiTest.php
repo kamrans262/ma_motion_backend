@@ -154,4 +154,58 @@ final class MakerInfoArtworkSlotApiTest extends TestCase
             ->assertJsonPath('data.artwork_slots.0.artwork.id', $artwork->id)
             ->assertJsonPath('data.artwork_slots.0.artwork.title', 'Grid artwork');
     }
+
+    public function test_private_profile_ignores_deleted_artwork_slots_without_losing_valid_content(): void
+    {
+        $maker = User::factory()->create([
+            'role' => UserRole::Maker,
+            'status' => UserStatus::Active,
+        ]);
+        $profile = $maker->makerProfile()->create(['bio' => 'Existing profile']);
+        $deleted = $maker->artworks()->create([
+            'title' => 'Deleted content',
+            'moderation_status' => 'approved',
+            'is_visible' => true,
+        ]);
+        $valid = $maker->artworks()->create([
+            'title' => 'Valid content',
+            'moderation_status' => 'approved',
+            'is_visible' => true,
+        ]);
+
+        $profile->artworkSlots()->create(['slot' => 2, 'artwork_id' => $deleted->id]);
+        $profile->artworkSlots()->create(['slot' => 3, 'artwork_id' => $valid->id]);
+        $token = $maker->createToken('mobile', ['mobile'])->plainTextToken;
+        $this->withToken($token)->deleteJson('/api/v1/me/artworks/'.$deleted->id)->assertOk();
+
+        $this->withToken($token)->getJson('/api/v1/me/maker-profile')
+            ->assertOk()
+            ->assertJsonPath('data.bio', 'Existing profile')
+            ->assertJsonCount(1, 'data.artwork_slots')
+            ->assertJsonPath('data.artwork_slots.0.slot', 3)
+            ->assertJsonPath('data.artwork_slots.0.artwork.id', $valid->id);
+
+        // Reading settings does not delete or restore existing records.
+        $this->assertSoftDeleted('artworks', ['id' => $deleted->id]);
+        $this->assertDatabaseHas('maker_profile_artwork_slots', [
+            'maker_profile_id' => $profile->id,
+            'slot' => 2,
+            'artwork_id' => $deleted->id,
+        ]);
+
+        // The user can fill the empty slot again using a different owned artwork.
+        $replacement = $maker->artworks()->create([
+            'title' => 'Replacement',
+            'moderation_status' => 'approved',
+            'is_visible' => true,
+        ]);
+        $this->withToken($token)->putJson('/api/v1/me/maker-profile/artwork-slots/2', [
+            'artwork_id' => $replacement->id,
+        ])->assertOk()->assertJsonPath('data.artwork.id', $replacement->id);
+
+        $this->withToken($token)->getJson('/api/v1/me/maker-profile')
+            ->assertOk()->assertJsonCount(2, 'data.artwork_slots')
+            ->assertJsonPath('data.artwork_slots.0.artwork.id', $replacement->id)
+            ->assertJsonPath('data.artwork_slots.1.artwork.id', $valid->id);
+    }
 }

@@ -45,7 +45,12 @@ final class MyMakerProfileResource extends JsonResource
                 )->resolve($request)
                 : [],
             'artwork_slots' => $profile
-                ? MakerProfileArtworkSlotResource::collection($profile->artworkSlots)->resolve($request)
+                ? MakerProfileArtworkSlotResource::collection(
+                    $profile->artworkSlots
+                        ->filter(fn ($placement): bool => $placement->artwork !== null
+                            && (int) $placement->artwork->maker_id === (int) $this->id)
+                        ->values(),
+                )->resolve($request)
                 : [],
             'profile_image_url' => $profile?->profile_image_path
                 ? Storage::disk('public')->url($profile->profile_image_path)

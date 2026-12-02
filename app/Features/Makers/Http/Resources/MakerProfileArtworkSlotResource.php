@@ -13,7 +13,9 @@ final class MakerProfileArtworkSlotResource extends JsonResource
     {
         return [
             'slot' => (int) $this->slot,
-            'artwork' => ArtworkResource::make($this->artwork)->resolve($request),
+            'artwork' => $this->artwork !== null
+                ? ArtworkResource::make($this->artwork)->resolve($request)
+                : null,
         ];
     }
 }
