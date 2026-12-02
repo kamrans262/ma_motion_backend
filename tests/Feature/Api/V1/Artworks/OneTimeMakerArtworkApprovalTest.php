@@ -2,7 +2,6 @@
 
 namespace Tests\Feature\Api\V1\Artworks;
 
-use App\Features\Admin\Artworks\Actions\ModerateArtworkAction;
 use App\Features\Artworks\Models\Artwork;
 use App\Features\Auth\Enums\UserRole;
 use App\Features\Auth\Enums\UserStatus;
@@ -16,67 +15,36 @@ final class OneTimeMakerArtworkApprovalTest extends TestCase
 {
     use RefreshDatabase;
 
-    public function test_first_admin_approval_unlocks_future_uploads_and_edits_for_that_maker_only(): void
+    public function test_every_active_maker_upload_publishes_without_prior_approval(): void
     {
         Storage::fake('public');
-        $maker = User::factory()->create(['role' => UserRole::Maker, 'status' => UserStatus::Active]);
-        $token = $maker->createToken('mobile', ['mobile'])->plainTextToken;
 
-        $first = $this->withToken($token)->post('/api/v1/me/artworks', [
-            'title' => 'First artwork',
-            'media' => [UploadedFile::fake()->image('first.jpg')],
-        ])->assertCreated()->assertJsonPath('data.moderation_status', 'pending');
-        $firstId = (int) $first->json('data.id');
+        foreach (range(1, 2) as $index) {
+            $maker = User::factory()->create(['role' => UserRole::Maker, 'status' => UserStatus::Active]);
+            $token = $maker->createToken('mobile', ['mobile'])->plainTextToken;
+            $this->assertNull($maker->makerProfile?->artwork_approval_granted_at);
 
-        $second = $this->withToken($token)->post('/api/v1/me/artworks', [
-            'title' => 'Second artwork before approval',
-            'media' => [UploadedFile::fake()->image('second.jpg')],
-        ])->assertCreated()->assertJsonPath('data.moderation_status', 'pending');
+            $first = $this->withToken($token)->post('/api/v1/me/artworks', [
+                'title' => 'First artwork '.$index,
+                'media' => [UploadedFile::fake()->image('first.jpg')],
+            ])->assertCreated()
+                ->assertJsonPath('data.moderation_status', 'approved')
+                ->assertJsonPath('message', 'Artwork uploaded successfully.');
+            $id = (int) $first->json('data.id');
 
-        app(ModerateArtworkAction::class)->execute(
-            Artwork::query()->findOrFail($firstId),
-            ['moderation_status' => 'approved'],
-        );
+            $this->getJson('/api/v1/discovery/artworks/'.$id)->assertOk();
+            $this->withToken($token)->patchJson('/api/v1/me/artworks/'.$id, [
+                'title' => 'Edited artwork '.$index,
+            ])->assertOk()->assertJsonPath('data.moderation_status', 'approved');
 
-        $this->assertNotNull($maker->refresh()->makerProfile?->artwork_approval_granted_at);
+            $added = $this->withToken($token)->post('/api/v1/me/artworks/'.$id.'/media', [
+                'media' => [UploadedFile::fake()->image('another.jpg')],
+            ])->assertCreated()->assertJsonPath('data.moderation_status', 'approved');
 
-        // Previously pending items remain queued until separately reviewed.
-        $this->assertSame('pending', Artwork::query()->findOrFail($second->json('data.id'))->moderation_status->value);
-
-        $third = $this->withToken($token)->post('/api/v1/me/artworks', [
-            'title' => 'Third artwork after approval',
-            'media' => [UploadedFile::fake()->image('third.jpg')],
-        ])->assertCreated()
-            ->assertJsonPath('data.moderation_status', 'approved')
-            ->assertJsonPath('message', 'Artwork uploaded successfully.');
-        $thirdId = (int) $third->json('data.id');
-
-        $this->withToken($token)->patchJson('/api/v1/me/artworks/'.$thirdId, [
-            'title' => 'Edited third artwork',
-        ])->assertOk()->assertJsonPath('data.moderation_status', 'approved');
-
-        $added = $this->withToken($token)->post('/api/v1/me/artworks/'.$thirdId.'/media', [
-            'media' => [UploadedFile::fake()->image('another.jpg')],
-        ])->assertCreated()->assertJsonPath('data.moderation_status', 'approved');
-
-        $firstMediaId = (int) $added->json('data.media.0.id');
-        $this->withToken($token)
-            ->deleteJson('/api/v1/me/artworks/'.$thirdId.'/media/'.$firstMediaId)
-            ->assertOk()->assertJsonPath('data.moderation_status', 'approved');
-
-        // Grant is durable even if the first approved artwork is removed.
-        $this->withToken($token)->deleteJson('/api/v1/me/artworks/'.$firstId)->assertOk();
-        $this->withToken($token)->post('/api/v1/me/artworks', [
-            'title' => 'Fourth artwork',
-            'media' => [UploadedFile::fake()->image('fourth.jpg')],
-        ])->assertCreated()->assertJsonPath('data.moderation_status', 'approved');
-
-        $anotherMaker = User::factory()->create(['role' => UserRole::Maker, 'status' => UserStatus::Active]);
-        $otherToken = $anotherMaker->createToken('mobile', ['mobile'])->plainTextToken;
-        $this->withToken($otherToken)->post('/api/v1/me/artworks', [
-            'title' => 'Another Makers first upload',
-            'media' => [UploadedFile::fake()->image('different.jpg')],
-        ])->assertCreated()->assertJsonPath('data.moderation_status', 'pending');
+            $this->withToken($token)
+                ->deleteJson('/api/v1/me/artworks/'.$id.'/media/'.$added->json('data.media.0.id'))
+                ->assertOk()->assertJsonPath('data.moderation_status', 'approved');
+        }
     }
 
     public function test_rejected_artwork_requires_review_when_resubmitted_even_after_maker_approval(): void
@@ -98,5 +66,9 @@ final class OneTimeMakerArtworkApprovalTest extends TestCase
             'title' => 'Reworked item',
         ])->assertOk()->assertJsonPath('data.moderation_status', 'pending')
             ->assertJsonPath('data.rejection_reason', null);
+
+        $this->withToken($token)->patchJson('/api/v1/me/artworks/'.$artwork->id, [
+            'title' => 'Second edit while pending',
+        ])->assertOk()->assertJsonPath('data.moderation_status', 'pending');
     }
 }

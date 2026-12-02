@@ -42,6 +42,7 @@ final class DiscoveryDuplicateMediaTest extends TestCase
         $otherArtwork = $upload($otherToken, 'Another maker', $bytes);
         Artwork::query()->whereIn('id', [$first->id, $second->id, $different->id, $otherArtwork->id])
             ->update(['moderation_status' => 'approved']);
+        $third->update(['moderation_status' => 'pending']);
 
         $this->assertDatabaseCount('artworks', 5);
         $this->assertSame(hash('sha256', $bytes), $first->primaryMedia->content_sha256);

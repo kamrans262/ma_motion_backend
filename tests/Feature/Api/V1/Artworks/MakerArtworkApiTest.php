@@ -31,7 +31,7 @@ class MakerArtworkApiTest extends TestCase
         $response = $this->withToken($token)->post('/api/v1/me/artworks', [
             'title'=>'First Work','description'=>'Initial description','artwork_type_id'=>$type->id,'artwork_style_id'=>$style->id,'location_id'=>$location->id,'location_text'=>'New York, NY','media'=>[UploadedFile::fake()->image('first.jpg',1200,800)->size(500)],
         ]);
-        $response->assertCreated()->assertJsonPath('data.title','First Work')->assertJsonPath('data.moderation_status','pending')->assertJsonCount(1,'data.media')->assertJsonPath('data.media.0.is_primary',true);
+        $response->assertCreated()->assertJsonPath('data.title','First Work')->assertJsonPath('data.moderation_status','approved')->assertJsonCount(1,'data.media')->assertJsonPath('data.media.0.is_primary',true);
         $id = (int) $response->json('data.id');
 
         $this->withToken($token)->getJson('/api/v1/me/artworks')->assertOk()->assertJsonPath('meta.total',1)->assertJsonPath('data.0.id',$id);
